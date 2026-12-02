@@ -1,38 +1,133 @@
-
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 from datetime import datetime
+from collections import defaultdict, deque
 import threading
 import socket
-from collections import defaultdict
-from scapy.all import sniff, IP, TCP, UDP
-import matplotlib.pyplot as plt
+import ipaddress
+import statistics
+import time
+import re
+
+from scapy.all import AsyncSniffer, IP, TCP, UDP, ICMP, Raw, DNSQR
+from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 import psutil
 
 
-# GLOBAL VARIABLES
+# =========================
+# CYBER KILL CHAIN DEFINITION
+# =========================
+KILL_CHAIN = [
+    "Reconnaissance",
+    "Weaponization",
+    "Delivery",
+    "Exploitation",
+    "Installation",
+    "Command & Control",
+    "Actions on Objectives",
+]
 
-running = False
-packet_count = 0
-LOCAL_IP = socket.gethostbyname(socket.gethostname())
-
-ATTACK_MAPPING = {
-    "Port Scan": ("Reconnaissance", "Low"),
-    "Brute Force": ("Exploitation", "Medium"),
-    "Reverse Shell": ("Command & Control", "High"),
-    "Data Exfiltration": ("Action on Objectives", "Critical")
+SHORT_NAMES = {
+    "Reconnaissance": "1. Recon",
+    "Weaponization": "2. Weaponize",
+    "Delivery": "3. Delivery",
+    "Exploitation": "4. Exploit",
+    "Installation": "5. Install",
+    "Command & Control": "6. C2",
+    "Actions on Objectives": "7. Action",
 }
 
-attack_counts = defaultdict(int)
-connection_tracker = defaultdict(int)
-reverse_tracker = defaultdict(int)
+# attack name -> (kill chain stage, severity)
+ATTACK_MAPPING = {
+    # 1. Reconnaissance
+    "Port Scan":                    ("Reconnaissance", "Low"),
+    "Host Sweep":                   ("Reconnaissance", "Low"),
+    "DNS Enumeration":              ("Reconnaissance", "Low"),
+    # 2. Weaponization (indicators only - the build itself happens off-network)
+    "Weaponized Payload Indicator": ("Weaponization", "Medium"),
+    # 3. Delivery
+    "Malicious File Delivery":      ("Delivery", "Medium"),
+    "Phishing Attachment":          ("Delivery", "Medium"),
+    # 4. Exploitation
+    "Brute Force":                  ("Exploitation", "Medium"),
+    "Web Exploit Attempt":          ("Exploitation", "High"),
+    # 5. Installation
+    "Persistence/Backdoor Attempt": ("Installation", "High"),
+    # 6. Command & Control
+    "Reverse Shell":                ("Command & Control", "High"),
+    "C2 Beaconing":                 ("Command & Control", "High"),
+    "DNS Tunneling":                ("Command & Control", "High"),
+    # 7. Actions on Objectives
+    "Data Exfiltration":            ("Actions on Objectives", "Critical"),
+    "Sensitive Data Leak":          ("Actions on Objectives", "Critical"),
+}
 
-SUSPICIOUS_PORTS = [4444, 5555, 1337, 9001]
+SUSPICIOUS_PORTS = {4444, 5555, 1337, 9001, 6667}
+BRUTE_PORTS = {21, 22, 23, 3389, 5900}
+WEB_PORTS = {80, 8000, 8080, 8888}
+ALERT_COOLDOWN = 5  # seconds between identical (source, attack) alerts
 
 # =========================
-# COLORS
+# SIGNATURES (payload inspection)
 # =========================
+I = re.IGNORECASE
+RE_WEAPONIZED = re.compile(
+    rb"(\x90{16,}|vbaProject\.bin|AutoOpen|Auto_Open|Document_Open|/OpenAction.{0,200}/JavaScript)", I | re.S)
+RE_EXE_DOWNLOAD = re.compile(
+    rb"GET\s+\S+\.(exe|dll|ps1|vbs|scr|bat|jar|hta|msi)(\?\S*)?\s+HTTP", I)
+RE_ATTACHMENT = re.compile(
+    rb"filename=\"?[^\"\s;]+\.(exe|scr|js|vbs|bat|hta|iso|docm|xlsm|jar)\b", I)
+RE_WEB_EXPLOIT = re.compile(
+    rb"(union\s+select|'\s*or\s*'?1'?\s*=\s*'?1|sleep\(\d+\)|\.\./\.\./|<script|\$\{jndi:|\(\)\s*\{\s*:;\s*\})", I)
+RE_PERSISTENCE = re.compile(
+    rb"(schtasks\s+/create|reg\s+add\s+\S*\\Run|crontab\s+-|powershell\S*\s+.*-enc|certutil.*-urlcache|"
+    rb"(wget|curl)\s+\S+.*\|\s*(sh|bash)|authorized_keys|/etc/rc\.local|c99\.php|cmd\.php|b374k)", I)
+RE_SHELL = re.compile(
+    rb"(bash\s+-i\s+>&|/bin/(ba)?sh\s+-i|nc(at)?\s+.*-e\s+/bin|Microsoft Windows \[Version)", I)
+RE_SENSITIVE = re.compile(
+    rb"(-----BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY-----|root:x:0:0:|Administrator:500:)", I)
+
+# =========================
+# GLOBAL STATE
+# =========================
+running = False
+sniffer = None
+packet_count = 0
+show_normal = False
+state_lock = threading.Lock()
+
+
+def get_local_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))  # no packet is actually sent
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return socket.gethostbyname(socket.gethostname())
+
+
+LOCAL_IP = get_local_ip()
+
+attack_counts = defaultdict(int)       # stage -> alerts
+stages_seen = defaultdict(set)         # src ip -> kill chain stages observed
+last_alert = {}                        # (src, attack) -> timestamp
+
+# sliding-window trackers: key -> deque[(timestamp, value)]
+scan_tracker = defaultdict(deque)
+sweep_tracker = defaultdict(deque)
+dns_tracker = defaultdict(deque)
+dnstun_tracker = defaultdict(deque)
+brute_tracker = defaultdict(deque)
+shell_tracker = defaultdict(deque)
+beacon_tracker = defaultdict(deque)
+udp_exfil_tracker = defaultdict(deque)
+volume_tracker = defaultdict(deque)
+ALL_TRACKERS = [scan_tracker, sweep_tracker, dns_tracker, dnstun_tracker, brute_tracker,
+                shell_tracker, beacon_tracker, udp_exfil_tracker, volume_tracker]
+
 COLORS = {
     'bg_dark': '#0a0e1a',
     'bg_medium': '#1a1f2f',
@@ -42,203 +137,301 @@ COLORS = {
     'danger': '#ff4444'
 }
 
+
 # =========================
-# NETWORK INTERFACES
+# HELPERS
 # =========================
 def get_interfaces():
     return list(psutil.net_if_addrs().keys())
+
+
+def push(tracker, key, ts, window, value=1):
+    """Add an event to a sliding window and drop expired ones."""
+    dq = tracker[key]
+    dq.append((ts, value))
+    while dq and ts - dq[0][0] > window:
+        dq.popleft()
+    return dq
+
+
+def distinct(dq):
+    return len({v for _, v in dq})
+
+
+def is_public(ip):
+    try:
+        return not ipaddress.ip_address(ip).is_private
+    except ValueError:
+        return False
+
+
+def purge(now):
+    for tracker in ALL_TRACKERS:
+        for k in [k for k, dq in tracker.items() if not dq or now - dq[-1][0] > 600]:
+            del tracker[k]
+
+
+# =========================
+# DETECTION LOGIC (all 7 stages)
+# =========================
+def analyze(pkt, now):
+    """Return list of (attack_name, target) found in this packet."""
+    found = []
+    src, dst = pkt[IP].src, pkt[IP].dst
+    tcp = pkt[TCP] if TCP in pkt else None
+    udp = pkt[UDP] if UDP in pkt else None
+    payload = bytes(pkt[Raw].load) if Raw in pkt else b""
+    dport = tcp.dport if tcp else (udp.dport if udp else 0)
+    target = f"{dst}:{dport}" if dport else dst
+    syn = tcp is not None and (int(tcp.flags) & 0x12) == 0x02
+
+    # ---------- 1. RECONNAISSANCE ----------
+    if syn:
+        dq = push(scan_tracker, src, now, 10, tcp.dport)
+        if distinct(dq) > 15:
+            found.append(("Port Scan", dst))
+
+    if ICMP in pkt and pkt[ICMP].type == 8:
+        dq = push(sweep_tracker, src, now, 10, dst)
+        if distinct(dq) > 10:
+            found.append(("Host Sweep", "multiple hosts"))
+
+    if udp and udp.dport == 53 and DNSQR in pkt:
+        qname = pkt[DNSQR].qname
+        if len(push(dns_tracker, src, now, 10)) > 40:
+            found.append(("DNS Enumeration", dst))
+        # (C2) DNS tunneling: many unusually long query names
+        if len(qname) > 60 and len(push(dnstun_tracker, src, now, 60)) >= 5:
+            found.append(("DNS Tunneling", dst))
+
+    # ---------- 2. WEAPONIZATION (artifacts in transit) ----------
+    if payload and RE_WEAPONIZED.search(payload):
+        found.append(("Weaponized Payload Indicator", target))
+
+    # ---------- 3. DELIVERY ----------
+    if tcp and payload:
+        if RE_EXE_DOWNLOAD.search(payload) or (tcp.sport in WEB_PORTS and payload[:2] == b"MZ"):
+            found.append(("Malicious File Delivery", target))
+        if tcp.dport in (25, 587) and RE_ATTACHMENT.search(payload):
+            found.append(("Phishing Attachment", target))
+
+    # ---------- 4. EXPLOITATION ----------
+    if syn and tcp.dport in BRUTE_PORTS:
+        if len(push(brute_tracker, (src, tcp.dport), now, 30)) > 15:
+            found.append(("Brute Force", target))
+    if tcp and tcp.dport in WEB_PORTS and payload and RE_WEB_EXPLOIT.search(payload):
+        found.append(("Web Exploit Attempt", target))
+
+    # ---------- 5. INSTALLATION ----------
+    if payload and RE_PERSISTENCE.search(payload):
+        found.append(("Persistence/Backdoor Attempt", target))
+
+    # ---------- 6. COMMAND & CONTROL ----------
+    if syn and tcp.dport in SUSPICIOUS_PORTS:
+        if len(push(shell_tracker, src, now, 60)) > 3:
+            found.append(("Reverse Shell", target))
+    if payload and RE_SHELL.search(payload):
+        found.append(("Reverse Shell", target))
+
+    if syn:  # beaconing = new connections at very regular intervals
+        dq = push(beacon_tracker, (src, dst, tcp.dport), now, 600)
+        if len(dq) >= 6:
+            times = [t for t, _ in dq]
+            gaps = [b - a for a, b in zip(times, times[1:])]
+            mean = statistics.mean(gaps)
+            if mean >= 3 and statistics.pstdev(gaps) / mean < 0.15:
+                found.append(("C2 Beaconing", target))
+
+    # ---------- 7. ACTIONS ON OBJECTIVES ----------
+    if src == LOCAL_IP and is_public(dst):
+        if udp and len(pkt) > 1400 and udp.dport != 443:
+            if len(push(udp_exfil_tracker, src, now, 10)) > 20:
+                found.append(("Data Exfiltration", target))
+        dq = push(volume_tracker, src, now, 30, len(pkt))
+        if sum(v for _, v in dq) > 10 * 1024 * 1024:   # >10 MB in 30 s
+            found.append(("Data Exfiltration", target))
+    if payload and RE_SENSITIVE.search(payload):
+        found.append(("Sensitive Data Leak", target))
+
+    return found
+
+
+def process(pkt, now):
+    """Apply cooldown + multi-stage correlation. Returns rows to log."""
+    src = pkt[IP].src
+    rows = []
+    for attack, target in analyze(pkt, now):
+        if now - last_alert.get((src, attack), 0) < ALERT_COOLDOWN:
+            continue
+        last_alert[(src, attack)] = now
+        stage, severity = ATTACK_MAPPING[attack]
+        rows.append((src, target, attack, stage, severity))
+
+        new_stage = stage not in stages_seen[src]
+        stages_seen[src].add(stage)
+        if new_stage and len(stages_seen[src]) >= 3:
+            rows.append((src, "-", f"Multi-Stage Attack ({len(stages_seen[src])}/7 stages)",
+                         "Kill Chain Correlation", "Critical"))
+    return rows
+
+
+def detect_attack(packet):
+    global packet_count
+
+    if not running or IP not in packet:
+        return
+
+    now = time.time()
+    with state_lock:
+        packet_count += 1
+        count = packet_count
+        rows = process(packet, now)
+        if count % 2000 == 0:
+            purge(now)
+
+    if count % 25 == 0:
+        root.after(0, status_var.set, f"Packets Captured: {count}")
+
+    for row in rows:
+        root.after(0, log_alert, *row)
+
+    if not rows and show_normal:
+        root.after(0, log_alert, packet[IP].src, packet[IP].dst, "Normal Traffic", "Normal", "Low")
+
+
+# =========================
+# ALERT LOGGER
+# =========================
+def log_alert(ip, target, attack, stage, severity):
+    time_now = datetime.now().strftime("%H:%M:%S")
+
+    tree.insert("", "end",
+                values=(time_now, ip, target, attack, stage, severity),
+                tags=(severity,))
+    tree.yview_moveto(1)
+
+    if stage in KILL_CHAIN:
+        with state_lock:
+            attack_counts[stage] += 1
+
+    update_counters()
+
 
 # =========================
 # GRAPH
 # =========================
 def show_graph():
-
     if sum(attack_counts.values()) == 0:
         return
 
-    graph_window = tk.Toplevel(root)
-    graph_window.title("Attack Distribution")
-    graph_window.geometry("700x400")
+    win = tk.Toplevel(root)
+    win.title("Kill Chain Attack Distribution")
+    win.geometry("850x480")
 
-    stages = list(attack_counts.keys())
-    values = list(attack_counts.values())
+    values = [attack_counts[s] for s in KILL_CHAIN]
+    bar_colors = ['#4fc3f7', '#7986cb', '#ba68c8', '#ffb74d', '#ff8a65', '#e57373', '#b71c1c']
 
-    fig, ax = plt.subplots()
-    ax.bar(stages, values)
-
-    ax.set_title("Attack Distribution by Kill Chain Stage")
-    ax.set_xlabel("Stage")
+    fig = Figure(figsize=(8, 4.5))
+    ax = fig.add_subplot(111)
+    ax.bar(range(len(KILL_CHAIN)), values, color=bar_colors)
+    ax.set_xticks(range(len(KILL_CHAIN)))
+    ax.set_xticklabels([SHORT_NAMES[s] for s in KILL_CHAIN], rotation=20, ha="right")
+    ax.set_title("Alerts by Cyber Kill Chain Stage")
     ax.set_ylabel("Alerts")
+    fig.tight_layout()
 
-    canvas = FigureCanvasTkAgg(fig, graph_window)
+    canvas = FigureCanvasTkAgg(fig, win)
     canvas.draw()
     canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
-# =========================
-# DETECTION LOGIC
-# =========================
-def detect_attack(packet):
-
-    global packet_count
-
-    if not running:
-        return
-
-    if IP not in packet:
-        return
-
-    packet_count += 1
-    status_var.set(f"Packets Captured: {packet_count}")
-
-    src_ip = packet[IP].src
-
-    attack_type = None
-
-    # PORT SCAN
-    if TCP in packet and packet[TCP].flags & 0x02:
-        connection_tracker[src_ip] += 1
-        if connection_tracker[src_ip] > 25:
-            attack_type = "Port Scan"
-
-    # BRUTE FORCE
-    if TCP in packet and packet[TCP].dport in [21, 22, 3389]:
-        connection_tracker[(src_ip, packet[TCP].dport)] += 1
-        if connection_tracker[(src_ip, packet[TCP].dport)] > 15:
-            attack_type = "Brute Force"
-
-    # REVERSE SHELL
-    if TCP in packet and packet[TCP].dport in SUSPICIOUS_PORTS:
-        reverse_tracker[src_ip] += 1
-        if reverse_tracker[src_ip] > 3:
-            attack_type = "Reverse Shell"
-
-    # DATA EXFILTRATION
-    if UDP in packet and len(packet) > 1400:
-        attack_type = "Data Exfiltration"
-
-    if attack_type is None:
-        attack_type = "Normal Traffic"
-        stage = "Normal"
-        severity = "Low"
-    else:
-        stage, severity = ATTACK_MAPPING[attack_type]
-
-    root.after(0, log_alert, src_ip, attack_type, stage, severity)
 
 # =========================
-# ALERT LOGGER
-# =========================
-def log_alert(ip, attack, stage, severity):
-
-    time_now = datetime.now().strftime("%H:%M:%S")
-
-    tree.insert("", "end",
-        values=(time_now, ip, attack, stage, severity),
-        tags=(severity,)
-    )
-
-    if stage != "Normal":
-        attack_counts[stage] += 1
-
-    update_counters()
-
-# =========================
-# SNIFFING
-# =========================
-def sniff_packets():
-
-    interface = interface_var.get()
-
-    try:
-        sniff(
-            iface=interface,
-            prn=detect_attack,
-            store=False
-        )
-    except Exception as e:
-        status_var.set(str(e))
-
-# =========================
-# START
+# START / STOP / CLEAR
 # =========================
 def start_monitoring():
-
-    global running
+    global running, sniffer
 
     if running:
         return
 
+    iface = interface_var.get()
+    try:
+        sniffer = AsyncSniffer(iface=iface, prn=detect_attack, store=False)
+        sniffer.start()
+    except Exception as e:
+        messagebox.showerror("Capture error",
+                             f"{e}\n\nRun as Administrator/root and make sure Npcap/libpcap is installed.")
+        return
+
     running = True
-
-    threading.Thread(
-        target=sniff_packets,
-        daemon=True
-    ).start()
-
     status_var.set("Monitoring Started")
-
     start_btn.config(state=tk.DISABLED)
     stop_btn.config(state=tk.NORMAL)
 
-# =========================
-# STOP
-# =========================
-def stop_monitoring():
 
-    global running
+def stop_monitoring():
+    global running, sniffer
+
     running = False
+    try:
+        if sniffer is not None:
+            sniffer.stop(join=False)
+    except Exception:
+        pass
+    sniffer = None
 
     status_var.set("Monitoring Stopped")
-
     start_btn.config(state=tk.NORMAL)
     stop_btn.config(state=tk.DISABLED)
 
     show_graph()
 
-# =========================
-# CLEAR
-# =========================
+
 def clear_table():
+    global packet_count
 
     for item in tree.get_children():
         tree.delete(item)
 
-    attack_counts.clear()
-    connection_tracker.clear()
-    reverse_tracker.clear()
+    with state_lock:
+        attack_counts.clear()
+        stages_seen.clear()
+        last_alert.clear()
+        for t in ALL_TRACKERS:
+            t.clear()
+        packet_count = 0
 
     update_counters()
 
+
+def toggle_normal():
+    global show_normal
+    show_normal = normal_var.get()
+
+
 # =========================
-# COUNTERS
+# COUNTERS / SYSTEM STATS
 # =========================
 def update_counters():
+    for stage in KILL_CHAIN:
+        stage_labels[stage].config(text=f"{SHORT_NAMES[stage]}: {attack_counts[stage]}")
 
-    recon_label.config(text=f"Recon: {attack_counts['Reconnaissance']}")
-    exploit_label.config(text=f"Exploit: {attack_counts['Exploitation']}")
-    c2_label.config(text=f"C2: {attack_counts['Command & Control']}")
-    action_label.config(text=f"Action: {attack_counts['Action on Objectives']}")
 
-# =========================
-# SYSTEM STATS
-# =========================
 def update_system_stats():
-
     cpu = psutil.cpu_percent()
     net = psutil.net_io_counters()
-
     system_info.config(
         text=f"Local IP: {LOCAL_IP}\nCPU: {cpu}%\nSent: {net.bytes_sent}\nRecv: {net.bytes_recv}"
     )
-
     root.after(2000, update_system_stats)
+
 
 # =========================
 # GUI
 # =========================
 root = tk.Tk()
 root.title("SWASTIK Kill Chain IDS")
-root.geometry("1200x650")
+root.geometry("1300x700")
 root.configure(bg=COLORS['bg_dark'])
 
 main_frame = tk.Frame(root, bg=COLORS['bg_dark'])
@@ -246,121 +439,76 @@ main_frame.pack(fill="both", expand=True, padx=20, pady=20)
 
 left_panel = tk.Frame(main_frame, bg=COLORS['bg_medium'], width=250)
 left_panel.pack(side="left", fill="y")
+left_panel.pack_propagate(False)
 
 right_panel = tk.Frame(main_frame, bg=COLORS['bg_dark'])
 right_panel.pack(side="right", fill="both", expand=True)
 
-# =========================
-# INTERFACE SELECT
-# =========================
+# Interface select
 tk.Label(left_panel, text="Network Interface",
-bg=COLORS['bg_medium'], fg="white").pack(pady=10)
+         bg=COLORS['bg_medium'], fg="white").pack(pady=(10, 0))
 
 interface_var = tk.StringVar()
-
 interfaces = get_interfaces()
-
-interface_dropdown = ttk.Combobox(
-    left_panel,
-    textvariable=interface_var,
-    values=interfaces,
-    state="readonly"
-)
-
+interface_dropdown = ttk.Combobox(left_panel, textvariable=interface_var,
+                                  values=interfaces, state="readonly")
 interface_dropdown.pack(pady=5)
-
 if interfaces:
     interface_dropdown.current(0)
 
-# =========================
-# BUTTONS
-# =========================
-start_btn = tk.Button(
-    left_panel,
-    text="START",
-    command=start_monitoring,
-    bg=COLORS['success']
-)
+# Buttons
+start_btn = tk.Button(left_panel, text="START", command=start_monitoring, bg=COLORS['success'])
+start_btn.pack(fill="x", pady=(10, 5), padx=10)
 
-start_btn.pack(fill="x", pady=10, padx=10)
-
-stop_btn = tk.Button(
-    left_panel,
-    text="STOP",
-    command=stop_monitoring,
-    bg=COLORS['danger'],
-    state=tk.DISABLED
-)
-
+stop_btn = tk.Button(left_panel, text="STOP", command=stop_monitoring,
+                     bg=COLORS['danger'], state=tk.DISABLED)
 stop_btn.pack(fill="x", pady=5, padx=10)
 
-clear_btn = tk.Button(
-    left_panel,
-    text="CLEAR",
-    command=clear_table,
-    bg=COLORS['warning']
-)
-
+clear_btn = tk.Button(left_panel, text="CLEAR", command=clear_table, bg=COLORS['warning'])
 clear_btn.pack(fill="x", pady=5, padx=10)
 
-# =========================
-# STATS
-# =========================
-recon_label = tk.Label(left_panel, text="Recon:0", bg=COLORS['bg_medium'], fg="white")
-recon_label.pack(pady=5)
+normal_var = tk.BooleanVar(value=False)
+tk.Checkbutton(left_panel, text="Show normal traffic", variable=normal_var,
+               command=toggle_normal, bg=COLORS['bg_medium'], fg="white",
+               selectcolor=COLORS['bg_dark'], activebackground=COLORS['bg_medium'],
+               activeforeground="white").pack(pady=5)
 
-exploit_label = tk.Label(left_panel, text="Exploit:0", bg=COLORS['bg_medium'], fg="white")
-exploit_label.pack(pady=5)
+# Kill chain counters (all 7 stages)
+tk.Label(left_panel, text="CYBER KILL CHAIN", bg=COLORS['bg_medium'],
+         fg=COLORS['warning'], font=("Arial", 10, "bold")).pack(pady=(10, 2))
 
-c2_label = tk.Label(left_panel, text="C2:0", bg=COLORS['bg_medium'], fg="white")
-c2_label.pack(pady=5)
+stage_labels = {}
+for stage in KILL_CHAIN:
+    lbl = tk.Label(left_panel, text=f"{SHORT_NAMES[stage]}: 0",
+                   bg=COLORS['bg_medium'], fg="white", anchor="w")
+    lbl.pack(fill="x", padx=15, pady=2)
+    stage_labels[stage] = lbl
 
-action_label = tk.Label(left_panel, text="Action:0", bg=COLORS['bg_medium'], fg="white")
-action_label.pack(pady=5)
-
-system_info = tk.Label(left_panel, bg=COLORS['bg_medium'], fg="white")
+system_info = tk.Label(left_panel, bg=COLORS['bg_medium'], fg="white", justify="left")
 system_info.pack(side="bottom", pady=10)
 
-# =========================
-# TABLE
-# =========================
-columns = ("Time", "Source IP", "Attack", "Stage", "Severity")
-
-tree = ttk.Treeview(
-    right_panel,
-    columns=columns,
-    show="headings"
-)
-
+# Table
+columns = ("Time", "Source IP", "Target", "Attack", "Stage", "Severity")
+tree = ttk.Treeview(right_panel, columns=columns, show="headings")
+widths = {"Time": 80, "Source IP": 120, "Target": 140, "Attack": 220, "Stage": 160, "Severity": 80}
 for col in columns:
     tree.heading(col, text=col)
-    tree.column(col, width=150)
+    tree.column(col, width=widths[col])
 
+scroll = ttk.Scrollbar(right_panel, orient="vertical", command=tree.yview)
+tree.configure(yscrollcommand=scroll.set)
+scroll.pack(side="right", fill="y")
 tree.pack(fill="both", expand=True)
 
 tree.tag_configure("Low", background="#1a472a", foreground="white")
-tree.tag_configure("Medium", background="#ff8c00")
+tree.tag_configure("Medium", background="#ff8c00", foreground="black")
 tree.tag_configure("High", background="#d32f2f", foreground="white")
 tree.tag_configure("Critical", background="#8b0000", foreground="white")
 
-# =========================
-# STATUS BAR
-# =========================
-status_var = tk.StringVar()
-status_var.set("Ready")
+# Status bar
+status_var = tk.StringVar(value="Ready")
+tk.Label(root, textvariable=status_var, bg=COLORS['bg_medium'], fg="white").pack(fill="x")
 
-status = tk.Label(
-    root,
-    textvariable=status_var,
-    bg=COLORS['bg_medium'],
-    fg="white"
-)
-
-status.pack(fill="x")
-
-# =========================
-# START BACKGROUND TASKS
-# =========================
 update_counters()
 update_system_stats()
 
