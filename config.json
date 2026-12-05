@@ -1,0 +1,16 @@
+{
+  "whitelist": [],
+  "ignore_local_source": false,
+  "alert_cooldown": 5,
+  "port_scan_ports": 15,
+  "host_sweep_hosts": 10,
+  "dns_enum_queries": 40,
+  "dns_tunnel_len": 60,
+  "dns_tunnel_count": 5,
+  "brute_attempts": 15,
+  "shell_attempts": 3,
+  "beacon_min_events": 6,
+  "beacon_max_jitter": 0.15,
+  "exfil_bytes": 10485760,
+  "exfil_window": 30
+}

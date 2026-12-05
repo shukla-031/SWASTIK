@@ -1,0 +1,20 @@
+{"time": "16:35:32", "src": "192.168.1.50", "target": "192.168.1.96", "attack": "Port Scan", "stage": "Reconnaissance", "severity": "Low", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.50", "target": "multiple hosts", "attack": "Host Sweep", "stage": "Reconnaissance", "severity": "Low", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.50", "target": "192.168.1.1", "attack": "DNS Enumeration", "stage": "Reconnaissance", "severity": "Low", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.50", "target": "192.168.1.96:8080", "attack": "Weaponized Payload Indicator", "stage": "Weaponization", "severity": "Medium", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.50", "target": "192.168.1.96:80", "attack": "Malicious File Delivery", "stage": "Delivery", "severity": "Medium", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.50", "target": "-", "attack": "Multi-Stage Attack (3/7 stages)", "stage": "Kill Chain Correlation", "severity": "Critical", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.50", "target": "192.168.1.96:25", "attack": "Phishing Attachment", "stage": "Delivery", "severity": "Medium", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.50", "target": "192.168.1.96:22", "attack": "Brute Force", "stage": "Exploitation", "severity": "Medium", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.50", "target": "-", "attack": "Multi-Stage Attack (4/7 stages)", "stage": "Kill Chain Correlation", "severity": "Critical", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.50", "target": "192.168.1.96:80", "attack": "Web Exploit Attempt", "stage": "Exploitation", "severity": "High", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.50", "target": "192.168.1.96:8080", "attack": "Persistence/Backdoor Attempt", "stage": "Installation", "severity": "High", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.50", "target": "-", "attack": "Multi-Stage Attack (5/7 stages)", "stage": "Kill Chain Correlation", "severity": "Critical", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.60", "target": "203.0.113.20:4444", "attack": "Reverse Shell", "stage": "Command & Control", "severity": "High", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.60", "target": "192.168.1.1", "attack": "DNS Tunneling", "stage": "Command & Control", "severity": "High", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.60", "target": "203.0.113.9:443", "attack": "C2 Beaconing", "stage": "Command & Control", "severity": "High", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.60", "target": "203.0.113.9:443", "attack": "C2 Beaconing", "stage": "Command & Control", "severity": "High", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.60", "target": "203.0.113.9:443", "attack": "C2 Beaconing", "stage": "Command & Control", "severity": "High", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.96", "target": "93.184.216.34:5000", "attack": "Data Exfiltration", "stage": "Actions on Objectives", "severity": "Critical", "date": "2026-12-04"}
+{"time": "16:35:32", "src": "192.168.1.96", "target": "93.184.216.34:8081", "attack": "Sensitive Data Leak", "stage": "Actions on Objectives", "severity": "Critical", "date": "2026-12-04"}
+{"time": "16:36:53", "src": "192.168.1.96", "target": "192.168.1.1", "attack": "DNS Enumeration", "stage": "Reconnaissance", "severity": "Low", "date": "2026-12-04"}

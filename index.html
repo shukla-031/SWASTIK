@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SWASTIK Kill Chain IDS</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0e1621;
+    --panel: #152130;
+    --panel-2: #1b2a3c;
+    --line: #26384d;
+    --text: #e6edf5;
+    --muted: #8fa3b8;
+    --ok: #3fb68b;
+    --warn: #e0a24a;
+    --bad: #e5484d;
+    --sev-low: #3fb68b;
+    --sev-medium: #e0a24a;
+    --sev-high: #e5673f;
+    --sev-critical: #e5484d;
+    --font: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 15px; line-height: 1.45; }
+  body { min-height: 100vh; padding: 20px clamp(14px, 3vw, 32px) 32px; }
+  :focus-visible { outline: 2px solid #7fb4ff; outline-offset: 2px; }
+
+  /* ---------- header ---------- */
+  header { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: center; justify-content: space-between; margin-bottom: 22px; }
+  .brand h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: 0.2px; }
+  .brand p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  select, input[type="search"] {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 8px 10px; font: inherit; min-width: 0;
+  }
+  button {
+    font: inherit; font-weight: 600; border: 1px solid var(--line); background: var(--panel-2);
+    color: var(--text); padding: 8px 16px; border-radius: 6px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { background: #22364c; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.start { background: #1d5c47; border-color: #2a7d62; }
+  button.start:hover:not(:disabled) { background: #23704f; }
+  button.stop { background: #6b2328; border-color: #8f3138; }
+  button.stop:hover:not(:disabled) { background: #812b31; }
+  .state { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; padding-left: 4px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #55687d; }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 4px rgba(63, 182, 139, 0.18); }
+  .dot.err { background: var(--bad); }
+
+  /* ---------- kill chain strip ---------- */
+  .chain-wrap { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 16px 14px; margin-bottom: 18px; }
+  .chain-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; gap: 12px; flex-wrap: wrap; }
+  .chain-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .chain-head span { color: var(--muted); font-size: 13px; }
+  .chain { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+  .stage { position: relative; background: var(--panel-2); border-radius: 6px; padding: 10px 10px 12px; overflow: hidden; min-height: 96px; opacity: 0.6; transition: opacity 0.2s; }
+  .stage.hit { opacity: 1; }
+  .stage::after { /* arrow notch to show direction of the chain */
+    content: ""; position: absolute; top: 50%; right: -1px; width: 8px; height: 14px; margin-top: -7px;
+    background: var(--panel); clip-path: polygon(0 0, 100% 50%, 0 100%);
+  }
+  .stage:last-child::after { display: none; }
+  .stage .num { font-size: 12px; color: var(--muted); }
+  .stage .name { font-size: 13px; font-weight: 600; margin-top: 1px; min-height: 2.5em; }
+  .stage .count { font-size: 26px; font-weight: 650; line-height: 1.1; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .stage .bar { position: absolute; left: 0; bottom: 0; height: 4px; width: 0; background: var(--c); transition: width 0.4s; }
+  .stage.hit .count { color: var(--c); }
+
+  /* ---------- main grid ---------- */
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .panel > h2 { margin: 0; padding: 14px 16px 0; font-size: 15px; font-weight: 600; }
+  .panel .sub { padding: 2px 16px 10px; color: var(--muted); font-size: 13px; }
+
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 12px; }
+  .toolbar input[type="search"] { flex: 1 1 180px; }
+  .table-scroll { max-height: 56vh; overflow: auto; border-top: 1px solid var(--line); }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  thead th { position: sticky; top: 0; background: var(--panel-2); text-align: left; font-weight: 600; padding: 9px 12px; white-space: nowrap; z-index: 1; }
+  tbody td { padding: 8px 12px; border-top: 1px solid var(--line); white-space: nowrap; }
+  td.mono { font-family: var(--mono); font-size: 12.5px; }
+  tbody tr { box-shadow: inset 3px 0 0 var(--sev); }
+  tr.Low { --sev: var(--sev-low); }
+  tr.Medium { --sev: var(--sev-medium); }
+  tr.High { --sev: var(--sev-high); }
+  tr.Critical { --sev: var(--sev-critical); background: rgba(229, 72, 77, 0.08); }
+  tr.Normal { --sev: #4b5d72; }
+  tr.Normal td { color: var(--muted); }
+  .chk { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; }
+  .sev { color: var(--sev); font-weight: 600; }
+  .empty { padding: 34px 16px; text-align: center; color: var(--muted); }
+
+  /* ---------- side column ---------- */
+  .side { display: grid; gap: 18px; }
+  .src { padding: 10px 16px; border-top: 1px solid var(--line); }
+  .src:first-of-type { border-top: 0; }
+  .src .row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+  .src .ip { font-family: var(--mono); font-size: 13px; }
+  .src .reach { font-size: 12.5px; color: var(--muted); }
+  .src .reach.deep { color: var(--bad); font-weight: 600; }
+  .segs { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+  .seg { height: 8px; border-radius: 2px; background: #2a3c52; }
+  .seg.on { background: var(--c); }
+  dl.stats { margin: 0; padding: 4px 16px 14px; display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 13.5px; }
+  dl.stats dt { color: var(--muted); }
+  dl.stats dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+
+  .msg { margin-top: 12px; color: var(--warn); font-size: 13px; min-height: 1.4em; }
+
+  @media (max-width: 1000px) {
+    .grid { grid-template-columns: 1fr; }
+    .chain { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .stage::after { display: none; }
+  }
+  @media (max-width: 560px) {
+    .chain { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .controls { width: 100%; }
+    .controls select { flex: 1 1 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <h1>SWASTIK Kill Chain IDS</h1>
+    <p>Network intrusion detection mapped to the seven stages of the Cyber Kill Chain</p>
+  </div>
+  <div class="controls">
+    <select id="iface" aria-label="Network interface"></select>
+    <button id="start" class="start">Start monitoring</button>
+    <button id="stop" class="stop" disabled>Stop</button>
+    <button id="clear">Clear alerts</button>
+    <label class="chk"><input type="checkbox" id="showNormal"> Show normal traffic</label>
+    <div class="state"><span id="dot" class="dot"></span><span id="status">Connecting…</span></div>
+  </div>
+</header>
+
+<section class="chain-wrap" aria-label="Alerts by kill chain stage">
+  <div class="chain-head">
+    <h2>Alerts by kill chain stage</h2>
+    <span id="chainTotal">0 alerts</span>
+  </div>
+  <div class="chain" id="chain"></div>
+  <div class="msg" id="msg" role="status"></div>
+</section>
+
+<main class="grid">
+  <section class="panel" aria-label="Live alerts">
+    <h2>Live alerts</h2>
+    <div class="sub" id="shownInfo">Waiting for traffic</div>
+    <div class="toolbar">
+      <input type="search" id="q" placeholder="Search IP, attack or target" aria-label="Search alerts">
+      <select id="sevFilter" aria-label="Filter by severity">
+        <option value="">All severities</option>
+        <option>Critical</option>
+        <option>High</option>
+        <option>Medium</option>
+        <option>Low</option>
+        <option>Normal</option>
+      </select>
+      <button id="export">Export CSV</button>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Source IP</th><th>Target</th><th>Attack</th><th>Stage</th><th>Severity</th></tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="empty" id="empty">No alerts yet. Press Start monitoring to begin capturing.</div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <section class="panel" aria-label="Attack progress by source">
+      <h2>How far each source got</h2>
+      <div class="sub">Filled segments are kill chain stages seen from that IP</div>
+      <div id="sources"><div class="empty">No sources yet</div></div>
+    </section>
+
+    <section class="panel" aria-label="System">
+      <h2>System</h2>
+      <dl class="stats">
+        <dt>Local IP</dt><dd id="sLocal">-</dd>
+        <dt>Packets captured</dt><dd id="sPackets">0</dd>
+        <dt>CPU</dt><dd id="sCpu">-</dd>
+        <dt>Alerts stored</dt><dd id="sAlerts">0</dd>
+      </dl>
+    </section>
+  </aside>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var STAGES = [
+    { name: "Reconnaissance",        label: "Reconnaissance",        color: "#5fb3d4" },
+    { name: "Weaponization",         label: "Weaponization",         color: "#7a8fd6" },
+    { name: "Delivery",              label: "Delivery",              color: "#a287d6" },
+    { name: "Exploitation",          label: "Exploitation",          color: "#e0a24a" },
+    { name: "Installation",          label: "Installation",          color: "#e8814f" },
+    { name: "Command & Control",     label: "Command & Control",     color: "#e0505a" },
+    { name: "Actions on Objectives", label: "Actions on Objectives", color: "#c2304a" }
+  ];
+  var MAX_STORED = 5000;
+  var MAX_SHOWN = 300;
+
+  var alerts = [];
+  var counts = STAGES.map(function () { return 0; });
+  var ips = {};                 // src ip -> array of booleans (7)
+  var pending = false;
+  var normalRows = [];          // normal traffic, kept separately so it never pushes real alerts out
+  var showNormal = false;
+  var seq = 0;
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  /* ---------- build the stage strip once ---------- */
+  var chainEl = $("chain");
+  STAGES.forEach(function (s, i) {
+    var d = document.createElement("div");
+    d.className = "stage";
+    d.style.setProperty("--c", s.color);
+    d.innerHTML =
+      '<div class="num">Stage ' + (i + 1) + '</div>' +
+      '<div class="name">' + esc(s.label) + '</div>' +
+      '<div class="count" id="cnt' + i + '">0</div>' +
+      '<div class="bar" id="bar' + i + '"></div>';
+    chainEl.appendChild(d);
+  });
+
+  /* ---------- state updates ---------- */
+  function ingest(a) {
+    a.seq = ++seq;
+    if (a.normal) {
+      normalRows.push(a);
+      if (normalRows.length > 500) normalRows.shift();
+      scheduleRender();
+      return;
+    }
+    alerts.push(a);
+    if (alerts.length > MAX_STORED) alerts.shift();
+    var idx = -1;
+    for (var i = 0; i < STAGES.length; i++) if (STAGES[i].name === a.stage) { idx = i; break; }
+    if (idx >= 0) {
+      counts[idx]++;
+      if (!ips[a.src]) ips[a.src] = [false, false, false, false, false, false, false];
+      ips[a.src][idx] = true;
+    }
+    scheduleRender();
+  }
+
+  function resetLocal() {
+    alerts = [];
+    counts = STAGES.map(function () { return 0; });
+    ips = {};
+    normalRows = [];
+    scheduleRender();
+  }
+
+  function scheduleRender() {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(function () { pending = false; render(); });
+  }
+
+  /* ---------- rendering ---------- */
+  function matches(a) {
+    var sev = $("sevFilter").value;
+    var q = $("q").value.trim().toLowerCase();
+    if (sev && a.severity !== sev) return false;
+    if (q) {
+      var hay = (a.src + " " + a.target + " " + a.attack + " " + a.stage).toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  }
+
+  function render() {
+    // stage strip
+    var total = 0, max = 1;
+    counts.forEach(function (c) { total += c; if (c > max) max = c; });
+    counts.forEach(function (c, i) {
+      $("cnt" + i).textContent = c;
+      $("bar" + i).style.width = (c / max * 100) + "%";
+      chainEl.children[i].classList.toggle("hit", c > 0);
+    });
+    $("chainTotal").textContent = total + (total === 1 ? " alert" : " alerts");
+    $("sAlerts").textContent = alerts.length;
+
+    // table
+    var pool = alerts;
+    if (showNormal && normalRows.length) {
+      pool = alerts.concat(normalRows).sort(function (x, y) { return x.seq - y.seq; });
+    }
+    var out = [], shown = 0, matched = 0;
+    for (var i = pool.length - 1; i >= 0; i--) {
+      var a = pool[i];
+      if (!matches(a)) continue;
+      matched++;
+      if (shown < MAX_SHOWN) {
+        shown++;
+        out.push(
+          '<tr class="' + esc(a.severity) + '">' +
+          '<td class="mono">' + esc(a.time) + '</td>' +
+          '<td class="mono">' + esc(a.src) + '</td>' +
+          '<td class="mono">' + esc(a.target) + '</td>' +
+          '<td>' + esc(a.attack) + '</td>' +
+          '<td>' + esc(a.stage) + '</td>' +
+          '<td class="sev">' + esc(a.severity) + '</td></tr>'
+        );
+      }
+    }
+    $("rows").innerHTML = out.join("");
+    $("empty").style.display = out.length ? "none" : "block";
+    $("empty").textContent = pool.length
+      ? "No alerts match the current filter."
+      : "No alerts yet. Press Start monitoring to begin capturing.";
+    $("shownInfo").textContent = pool.length
+      ? "Showing " + shown + " of " + matched + " matching alerts, newest first"
+      : "Waiting for traffic";
+
+    // sources
+    var list = Object.keys(ips).map(function (ip) {
+      var n = ips[ip].filter(Boolean).length;
+      return { ip: ip, segs: ips[ip], n: n };
+    }).sort(function (a, b) { return b.n - a.n; }).slice(0, 8);
+
+    if (!list.length) {
+      $("sources").innerHTML = '<div class="empty">No sources yet</div>';
+    } else {
+      $("sources").innerHTML = list.map(function (s) {
+        var segs = s.segs.map(function (on, i) {
+          return '<span class="seg' + (on ? ' on' : '') + '" style="--c:' + STAGES[i].color +
+                 '" title="' + esc(STAGES[i].label) + '"></span>';
+        }).join("");
+        return '<div class="src"><div class="row"><span class="ip">' + esc(s.ip) + '</span>' +
+               '<span class="reach' + (s.n >= 3 ? ' deep' : '') + '">' + s.n + ' of 7 stages</span></div>' +
+               '<div class="segs">' + segs + '</div></div>';
+      }).join("");
+    }
+  }
+
+  /* ---------- server calls ---------- */
+  function setStatus(text, mode) {
+    $("status").textContent = text;
+    $("dot").className = "dot" + (mode ? " " + mode : "");
+  }
+  function showMsg(t) { $("msg").textContent = t || ""; }
+
+  function post(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    }).then(function (r) { return r.json(); });
+  }
+
+  function setRunning(on) {
+    $("start").disabled = on;
+    $("stop").disabled = !on;
+    $("iface").disabled = on;
+  }
+
+  $("start").addEventListener("click", function () {
+    showMsg("");
+    post("/api/start", { iface: $("iface").value }).then(function (r) {
+      if (r && r.ok === false) { showMsg(r.error || "Could not start capture. Run the server as Administrator/root."); return; }
+      setRunning(true);
+      setStatus("Monitoring", "live");
+    }).catch(function () { showMsg("Server not reachable. Is app.py running?"); });
+  });
+
+  $("stop").addEventListener("click", function () {
+    post("/api/stop").then(function () {
+      setRunning(false);
+      setStatus("Stopped", "");
+    }).catch(function () { showMsg("Server not reachable."); });
+  });
+
+  $("clear").addEventListener("click", function () {
+    post("/api/clear").catch(function () {});
+    resetLocal();
+  });
+
+  $("q").addEventListener("input", scheduleRender);
+  $("showNormal").addEventListener("change", function () {
+    var on = this.checked;
+    showNormal = on;
+    if (!on) normalRows = [];
+    post("/api/settings", { show_normal: on }).catch(function () { showMsg("Server not reachable."); });
+    scheduleRender();
+  });
+  $("sevFilter").addEventListener("change", scheduleRender);
+
+  $("export").addEventListener("click", function () {
+    if (!alerts.length) { showMsg("Nothing to export yet."); return; }
+    var rows = [["Time", "Source IP", "Target", "Attack", "Stage", "Severity"]];
+    alerts.forEach(function (a) { rows.push([a.time, a.src, a.target, a.attack, a.stage, a.severity]); });
+    var csv = rows.map(function (r) {
+      return r.map(function (c) { return '"' + String(c).replace(/"/g, '""') + '"'; }).join(",");
+    }).join("\r\n");
+    var blob = new Blob([csv], { type: "text/csv" });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = "alerts_" + new Date().toISOString().replace(/[:.]/g, "-") + ".csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  });
+
+  function loadInterfaces() {
+    return fetch("/api/interfaces").then(function (r) { return r.json(); }).then(function (list) {
+      $("iface").innerHTML = list.map(function (n) {
+        return '<option value="' + esc(n) + '">' + esc(n) + '</option>';
+      }).join("");
+    }).catch(function () {
+      $("iface").innerHTML = '<option value="">No interfaces found</option>';
+    });
+  }
+
+  function pollStats() {
+    fetch("/api/stats").then(function (r) { return r.json(); }).then(function (s) {
+      $("sLocal").textContent = s.local_ip || "-";
+      $("sPackets").textContent = (s.packets || 0).toLocaleString();
+      $("sCpu").textContent = (s.cpu != null ? s.cpu + "%" : "-");
+      if (typeof s.running === "boolean") {
+        setRunning(s.running);
+        setStatus(s.running ? "Monitoring" : "Idle", s.running ? "live" : "");
+      }
+    }).catch(function () { setStatus("Server not reachable", "err"); });
+  }
+
+  function loadHistory() {
+    return fetch("/api/alerts").then(function (r) { return r.json(); }).then(function (list) {
+      list.forEach(ingest);
+    }).catch(function () {});
+  }
+
+  function loadSettings() {
+    return fetch("/api/settings").then(function (r) { return r.json(); }).then(function (s) {
+      showNormal = !!s.show_normal;
+      $("showNormal").checked = showNormal;
+      scheduleRender();
+    }).catch(function () {});
+  }
+
+  function connectStream() {
+    var es = new EventSource("/events");
+    es.onmessage = function (e) {
+      try { ingest(JSON.parse(e.data)); } catch (err) {}
+    };
+    es.onerror = function () { setStatus("Reconnecting…", "err"); };
+    es.onopen = function () { pollStats(); };
+  }
+
+  /* ---------- start ---------- */
+  render();
+  loadInterfaces().then(loadHistory).then(function () {
+    loadSettings();
+    pollStats();
+    connectStream();
+    setInterval(pollStats, 2000);
+  });
+})();
+</script>
+</body>
+</html>
